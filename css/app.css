@@ -372,6 +372,9 @@ h2 { margin: 0; font-size: 11px; letter-spacing: 0.12em; color: var(--teal); }
 .tree { margin-left: 0; }
 .tree button, .tree details { display: block; width: 100%; }
 .tree button { margin-top: 4px; border-radius: 10px; text-align: left; white-space: normal; }
+.tree-row { display: flex; gap: 4px; align-items: center; }
+.tree-row > button[data-cat] { flex: 1; width: auto; }
+.tree-row > button[data-custom-del] { flex: 0 0 auto; width: auto; margin-top: 4px; }
 .tree details { margin: 4px 0 0 2px; }
 .tree summary { cursor: pointer; color: var(--blue); font-weight: 700; }
 .props label, dialog label, .side-block label { display: grid; gap: 4px; font-size: 11px; margin: 0; }
@@ -530,6 +533,7 @@ dialog label.check input {
   padding: 0;
   flex: 0 0 auto;
 }
+.power-links { max-height: 220px; overflow: auto; display: grid; gap: 4px; }
 .note { color: #5d6f6c; font-size: 11px; line-height: 1.5; }
 .note a { color: var(--blue); }
 .power-warn { color: #8a4b00; background: #fff6e8; border-radius: 10px; padding: 6px 8px; }

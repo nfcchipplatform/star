@@ -2,7 +2,7 @@ import { CATALOG, lookupItem } from "./catalog.js?v=20261028d";
 import { applyEnvRows, envToRows } from "./env.js?v=20261111t";
 import { centroid, distanceToBoundary, outlinePoints, pointInRoom } from "./geometry.js";
 import { hingePoint, leafSwing, openingCenter } from "./openings.js?v=20261022f";
-import { powerToRows, rowsToPower } from "./power.js?v=20261111t";
+import { powerToRows, rowsToPower } from "./power.js?v=20261127b";
 import { CELL_MM } from "./schema.js";
 import { clearMissingHosts } from "./surface.js?v=20261028d";
 
@@ -121,7 +121,7 @@ function settingsPairs(plan, bounds, grid) {
 function equipmentRows(plan) {
   const groups = new Map();
   for (const entry of plan.items || []) {
-    const key = [entry.catalogId, entry.w, entry.d, entry.h, entry.maker || "", entry.model || "", entry.power || "", entry.hostId ? "卓上" : ""].join("|");
+    const key = [entry.catalogId, entry.w, entry.d, entry.h, facingOf(entry), entry.maker || "", entry.model || "", entry.power || "", entry.hostId ? "卓上" : entry.place || ""].join("|");
     const found = groups.get(key);
     if (found) found.qty += 1;
     else groups.set(key, { entry, qty: 1 });
@@ -153,6 +153,7 @@ function equipmentRow(entry, id, qty) {
     W_mm: entry.w || cat?.w || "",
     D_mm: entry.d || cat?.d || "",
     H_mm: entry.h || cat?.h || "",
+    向き: facingOf(entry),
     重量_kg: entry.weightKg ?? "",
     電気: entry.power || "",
     給水: entry.water || "",
@@ -192,6 +193,7 @@ function layoutRows(plan) {
         raisedFloor: room.raisedFloor || 0,
         points: room.points || [],
         edges: room.edges || [],
+        partition: !!room.partition,
       }),
       layer: "room",
       group_id: "",
@@ -323,7 +325,13 @@ function roomFrom(row) {
     raisedFloor: num(meta.raisedFloor),
     points: Array.isArray(meta.points) ? meta.points : null,
     edges: Array.isArray(meta.edges) ? meta.edges : null,
+    partition: !!meta.partition,
   };
+}
+
+function facingOf(entry) {
+  const rot = ((Number(entry?.rot) || 0) % 360 + 360) % 360;
+  return Math.abs((rot % 180) - 90) < 45 ? "縦" : "横";
 }
 
 function itemFrom(row, masters, customItems) {

@@ -33,7 +33,36 @@ export function voltageLabel(voltage) {
 export function roleLabel(role) {
   if (role === "dedicated") return "専用";
   if (role === "spare") return "予備";
-  return "一般";
+  return "汎用";
+}
+
+export function breakerItemIds(breaker) {
+  const ids = [];
+  for (const id of breaker?.itemIds || []) {
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  if (breaker?.itemId && !ids.includes(breaker.itemId)) ids.unshift(breaker.itemId);
+  return ids;
+}
+
+export function loadAmp(plan, breaker) {
+  let sum = 0;
+  let missing = 0;
+  let linked = 0;
+  for (const id of breakerItemIds(breaker)) {
+    const item = (plan.items || []).find((entry) => entry.id === id);
+    if (!item) continue;
+    linked += 1;
+    const spec = parsePower(item.power);
+    if (spec && Number.isFinite(spec.amp)) sum += spec.amp;
+    else missing += 1;
+  }
+  return { sum, missing, linked };
+}
+
+function formatAmp(value) {
+  const n = Math.round((Number(value) || 0) * 10) / 10;
+  return Number.isInteger(n) ? String(n) : String(n);
 }
 
 export function parsePower(text) {
@@ -85,8 +114,20 @@ export function normalizePower(plan) {
     role: ["dedicated", "general", "spare"].includes(row.role) ? row.role : "general",
     name: row.name || "",
     phase: ["L1", "L2", "L1L2", "3P"].includes(row.phase) ? row.phase : "L1",
-    itemId: itemIds.has(row.itemId) ? row.itemId : null,
-  }));
+    supply: row.supply === "acgc" ? "acgc" : "",
+    itemId: null,
+    itemIds: [],
+  })).map((row, index, list) => {
+    const source = (Array.isArray(plan.breakers) ? plan.breakers : []).find((entry) => entry.id === row.id) || {};
+    const linked = [];
+    for (const id of source.itemIds || []) {
+      if (itemIds.has(id) && !linked.includes(id)) linked.push(id);
+    }
+    if (itemIds.has(source.itemId) && !linked.includes(source.itemId)) linked.unshift(source.itemId);
+    row.itemIds = row.role === "dedicated" ? linked.slice(0, 1) : linked;
+    row.itemId = row.itemIds[0] || null;
+    return row;
+  });
   const breakerIds = new Set(breakers.map((row) => row.id));
   const outlets = (Array.isArray(plan.outlets) ? plan.outlets : []).map((row) => ({
     id: row.id || uid(),
@@ -98,10 +139,45 @@ export function normalizePower(plan) {
     rotation: num(row.rotation, 0),
     roomId: row.roomId || null,
     breakerId: breakerIds.has(row.breakerId) ? row.breakerId : null,
+    ways: ["flush", "surface", "switch"].includes(row.kind) && row.kind === "switch" ? 1 : ([1, 2, 3].includes(Number(row.ways)) ? Number(row.ways) : 2),
   }));
+  for (const breaker of breakers) {
+    if (breaker.role !== "dedicated") continue;
+    const sockets = outlets.filter((entry) => entry.breakerId === breaker.id && entry.kind !== "switch");
+    for (const extra of sockets.slice(1)) extra.breakerId = null;
+  }
   plan.panels = panels;
   plan.breakers = breakers;
   plan.outlets = outlets;
+}
+
+export function placeOutlet(plan, x, y) {
+  const wallThick = Math.max(50, Number(plan.settings?.wall) || 150);
+  let bench = null;
+  for (const item of plan.items || []) {
+    if (!BENCHES.has(item.catalogId)) continue;
+    const hit = nearestRectEdge(item, x, y);
+    if (!bench || hit.dist < bench.dist) bench = hit;
+  }
+  if (bench && bench.dist < 160) {
+    return { x: bench.x, y: bench.y, rotation: readable(bench.rotation), roomId: roomAt(plan, bench.x, bench.y) };
+  }
+  let wall = null;
+  for (const room of plan.rooms || []) {
+    const hit = nearestEdge(room, x, y);
+    if (!hit) continue;
+    if (!wall || hit.dist < wall.dist) wall = { ...hit, room };
+  }
+  if (wall && wall.dist < wallThick + 80) {
+    const normal = wall.edge.inwardAt(wall.along);
+    return {
+      x: wall.x + normal.x * wallThick,
+      y: wall.y + normal.y * wallThick,
+      rotation: readable(wall.edge.tangentAt(wall.along)),
+      roomId: wall.room.id,
+    };
+  }
+  return { x, y, rotation: 0, roomId: roomAt(plan, x, y) };
 }
 
 export function placeAnchor(plan, x, y) {
@@ -260,6 +336,7 @@ export function addOutlet(plan, symbol, anchor, breakerId = null) {
     rotation: anchor.rotation,
     roomId: anchor.roomId,
     breakerId,
+    ways: symbol.kind === "switch" ? 1 : 2,
   };
   plan.outlets.push(outlet);
   return outlet;
@@ -287,7 +364,7 @@ export function growPanel(plan, panel) {
 }
 
 function generalName(plan, panel) {
-  return `${roomName(plan, panel.roomId, panel.x, panel.y)} 一般`.trim();
+  return `${roomName(plan, panel.roomId, panel.x, panel.y)} 汎用`.trim();
 }
 
 export function suggestDedicated(plan) {
@@ -340,9 +417,11 @@ export function powerLayout(panel, plan) {
 }
 
 function rowLabel(plan, row) {
-  const item = (plan.items || []).find((entry) => entry.id === row.itemId);
-  const target = row.role === "spare" ? "空" : item?.name || row.name || roleLabel(row.role);
-  return `${row.number}  ${voltageLabel(row.voltage)} ${row.amp}A  ${roleLabel(row.role)}  ${target}`;
+  const name = row.name || (row.role === "spare" ? "空" : roleLabel(row.role));
+  const load = loadAmp(plan, row);
+  const supply = row.supply === "acgc" ? "AC-GC " : "";
+  const used = load.linked ? `使用${formatAmp(load.sum)}A ` : "";
+  return `${row.number}  ${supply}${voltageLabel(row.voltage)} ${row.amp}A  ${used}${roleLabel(row.role)}  ${name}`;
 }
 
 function textWidth(ctx, text, font) {
@@ -428,7 +507,7 @@ export function related(plan, selection) {
     if (!breaker) return;
     breakers.add(breaker.id);
     panels.add(breaker.panelId);
-    if (breaker.itemId) items.add(breaker.itemId);
+    for (const id of breakerItemIds(breaker)) items.add(id);
     for (const outlet of plan.outlets || []) {
       if (outlet.breakerId === breaker.id) outlets.add(outlet.id);
     }
@@ -447,7 +526,7 @@ export function related(plan, selection) {
   } else if (selection?.kind === "item") {
     items.add(id);
     for (const breaker of plan.breakers || []) {
-      if (breaker.itemId === id) addBreaker(breaker);
+      if (breakerItemIds(breaker).includes(id)) addBreaker(breaker);
     }
   }
   return { outlets, breakers, panels, items };
@@ -475,22 +554,28 @@ export function powerChecks(plan) {
     const outlets = (plan.outlets || []).filter((row) => row.breakerId === breaker.id);
     const sockets = outlets.filter((row) => row.kind !== "switch");
     const label = `回路 ${breaker.number}`;
-    if (breaker.role === "spare" && (outlets.length || breaker.itemId)) {
+    const linked = breakerItemIds(breaker);
+    const load = loadAmp(plan, breaker);
+    if (breaker.role === "spare" && (outlets.length || linked.length)) {
       push(`${label} は予備なのに接続があります`, { breakerId: breaker.id });
     }
     if (breaker.role === "dedicated") {
-      if (!breaker.itemId) push(`${label} は専用ですが機器がありません`, { breakerId: breaker.id });
+      if (!linked.length) push(`${label} は専用ですが機器がありません`, { breakerId: breaker.id });
+      if (linked.length > 1) push(`${label} は専用ですが機器が複数あります`, { breakerId: breaker.id });
       if (!sockets.length) push(`${label} は専用ですがコンセントがありません`, { breakerId: breaker.id });
       if (sockets.length > 1) push(`${label} は専用ですがコンセントが複数あります`, { breakerId: breaker.id });
+    }
+    if (load.linked && load.sum > breaker.amp + 0.05) {
+      push(`${label} の機器合計 ${formatAmp(load.sum)}A がブレーカー ${breaker.amp}A を超えています`, { breakerId: breaker.id });
     }
     for (const outlet of sockets) {
       if (outlet.amp > breaker.amp) push(`${outletText(outlet)} の ${outlet.amp}A がブレーカー ${breaker.amp}A を超えています`, { outletId: outlet.id, breakerId: breaker.id });
       if (breaker.role === "general" && (outlet.voltage !== "1p100" || outlet.amp >= 30)) {
-        push(`${label} は一般ですが ${voltageLabel(outlet.voltage)} ${outlet.amp}A のコンセントがあります`, { breakerId: breaker.id });
+        push(`${label} は汎用ですが ${voltageLabel(outlet.voltage)} ${outlet.amp}A のコンセントがあります`, { breakerId: breaker.id });
       }
     }
-    if (breaker.itemId) {
-      const item = (plan.items || []).find((row) => row.id === breaker.itemId);
+    for (const itemId of linked) {
+      const item = (plan.items || []).find((row) => row.id === itemId);
       const spec = parsePower(item?.power);
       const outlet = sockets[0];
       if (item && spec && outlet && spec.voltage !== outlet.voltage) {
@@ -510,15 +595,20 @@ export function powerChecks(plan) {
     if (item.openingId) continue;
     const spec = parsePower(item.power);
     if (!heavyPower(spec, item.power)) continue;
-    const linked = (plan.breakers || []).some((row) => row.itemId === item.id && row.role === "dedicated");
+    const linked = (plan.breakers || []).some((row) => row.role === "dedicated" && breakerItemIds(row).includes(item.id));
     if (!linked) push(`${item.name} の専用回路がありません`, { itemId: item.id });
   }
   return notes;
 }
 
+function outletWays(outlet) {
+  if (outlet.kind === "switch") return 1;
+  return [1, 2, 3].includes(Number(outlet.ways)) ? Number(outlet.ways) : 2;
+}
+
 function outletText(outlet) {
   if (outlet.kind === "switch") return `手元開閉器 ${outlet.amp}A`;
-  return `${outlet.kind === "surface" ? "露出" : "埋め込み"} ${voltageLabel(outlet.voltage)} ${outlet.amp}A`;
+  return `${outlet.kind === "surface" ? "露出" : "埋め込み"} ${voltageLabel(outlet.voltage)} ${outlet.amp}A ${outletWays(outlet)}口`;
 }
 
 export function powerCounts(plan) {
@@ -551,14 +641,18 @@ export function phaseLoad(plan) {
 }
 
 export function drawPower(ctx, plan, ui, screen, scale) {
-  if (ui.tab !== "power") return;
+  const powerTab = ui.tab === "power";
+  const showOutlets = powerTab || ui.tab === "layout" || ui.tab === "items";
+  if (!showOutlets) return;
   const focus = related(plan, ui.selection);
   const warned = new Set();
   for (const note of powerChecks(plan)) {
     if (note.outletId) warned.add(note.outletId);
   }
   const activeBreaker = focus.breakers.size === 1 ? [...focus.breakers][0] : null;
-  for (const panel of plan.panels || []) drawPanel(ctx, plan, panel, screen, scale, focus, activeBreaker);
+  if (powerTab) {
+    for (const panel of plan.panels || []) drawPanel(ctx, plan, panel, screen, scale, focus, activeBreaker);
+  }
   for (const outlet of plan.outlets || []) {
     drawOutlet(ctx, outlet, screen, scale, focus.outlets.has(outlet.id), warned.has(outlet.id));
     const breaker = (plan.breakers || []).find((row) => row.id === outlet.breakerId);
@@ -745,6 +839,8 @@ export function powerToRows(plan) {
       amp: breaker.amp,
       role: roleLabel(breaker.role),
       phase: breaker.phase,
+      supply: breaker.supply,
+      itemIds: breakerItemIds(breaker),
     }));
   }
   for (const outlet of plan.outlets || []) {
@@ -759,6 +855,7 @@ export function powerToRows(plan) {
       roomId: outlet.roomId,
       voltage: voltageLabel(outlet.voltage),
       amp: outlet.amp,
+      ways: outletWays(outlet),
     }));
   }
   return rows;
@@ -784,10 +881,13 @@ function sheetRow(row) {
     行数: row.slots ?? "",
     主幹_A: row.mainAmp ?? "",
     部屋id: row.roomId || "",
+    電源: row.supply === "acgc" ? "AC-GC" : (row.kind === "ブレーカー" ? "通常" : ""),
+    口数: row.ways ?? "",
+    接続機器: Array.isArray(row.itemIds) ? row.itemIds.filter(Boolean).join(",") : "",
   };
 }
 
-export const POWER_HEADERS = ["id", "種別", "記号", "盤id", "回路id", "機器id", "x_mm", "y_mm", "角度", "名称", "回路番号", "電圧", "電流_A", "用途", "相", "行数", "主幹_A", "部屋id"];
+export const POWER_HEADERS = ["id", "種別", "記号", "盤id", "回路id", "機器id", "x_mm", "y_mm", "角度", "名称", "回路番号", "電圧", "電流_A", "用途", "相", "行数", "主幹_A", "部屋id", "電源", "口数", "接続機器"];
 
 function voltageCode(label) {
   if (String(label).includes("三相")) return "3p200";
@@ -799,7 +899,7 @@ function voltageCode(label) {
 function roleCode(label) {
   if (label === "専用") return "dedicated";
   if (label === "予備") return "spare";
-  if (label === "一般") return "general";
+  if (label === "一般" || label === "汎用") return "general";
   return "general";
 }
 
@@ -830,6 +930,8 @@ export function rowsToPower(rows) {
         name: row.名称,
         phase: row.相,
         itemId: row.機器id,
+        itemIds: String(row.接続機器 || row.機器id || "").split(",").map((value) => value.trim()).filter(Boolean),
+        supply: row.電源 === "AC-GC" ? "acgc" : "",
       });
     } else if (row.種別 === "コンセント" || row.種別 === "手元開閉器") {
       outlets.push({
@@ -842,6 +944,7 @@ export function rowsToPower(rows) {
         rotation: row.角度,
         roomId: row.部屋id,
         breakerId: row.回路id,
+        ways: row.口数,
       });
     }
   }
@@ -870,7 +973,12 @@ export function powerPanel(plan, ui) {
   `).join("");
   const panels = (plan.panels || []).map((panel) => {
     const rows = breakersOf(plan, panel.id);
-    const list = rows.map((row) => `<button type="button" data-power-focus="breaker" data-id="${row.id}">${esc(row.number)} ${esc(voltageLabel(row.voltage))} ${row.amp}A ${esc(roleLabel(row.role))} ${esc(row.name || "")}</button>`).join("");
+    const list = rows.map((row) => {
+      const load = loadAmp(plan, row);
+      const used = load.linked ? ` 使用${formatAmp(load.sum)}A` : "";
+      const supply = row.supply === "acgc" ? " AC-GC" : "";
+      return `<button type="button" data-power-focus="breaker" data-id="${row.id}">${esc(row.number)} ${esc(voltageLabel(row.voltage))} ${row.amp}A${used}${supply} ${esc(roleLabel(row.role))} ${esc(row.name || "")}</button>`;
+    }).join("");
     const full = ui.powerPrompt === panel.id;
     const spare = rows.some((row) => row.role === "spare");
     return `
@@ -926,7 +1034,7 @@ export function powerPanel(plan, ui) {
   `;
 }
 
-function powerEditor(plan, ui) {
+export function powerEditor(plan, ui) {
   const id = ui.selection?.ids?.[0];
   if (ui.selection?.kind === "panel") {
     const panel = (plan.panels || []).find((row) => row.id === id);
@@ -944,6 +1052,15 @@ function powerEditor(plan, ui) {
     const breaker = (plan.breakers || []).find((row) => row.id === id);
     if (!breaker) return "";
     const items = (plan.items || []).filter((entry) => !entry.openingId);
+    const linked = new Set(breakerItemIds(breaker));
+    const load = loadAmp(plan, breaker);
+    const sockets = (plan.outlets || []).filter((row) => row.breakerId === breaker.id && row.kind !== "switch");
+    const over = load.linked && load.sum > breaker.amp + 0.05;
+    const boxes = items.map((entry) => {
+      const spec = parsePower(entry.power);
+      const amp = spec ? `${formatAmp(spec.amp)}A` : "電流なし";
+      return `<label class="check"><input type="checkbox" data-power-item="${entry.id}" ${linked.has(entry.id) ? "checked" : ""} /> ${esc(entry.name)} ${amp}</label>`;
+    }).join("");
     return `
       <div class="side-block">
         <h2>回路 ${esc(breaker.number)}</h2>
@@ -955,16 +1072,20 @@ function powerEditor(plan, ui) {
         <label>電流 A<select id="power-amp" data-power-field="amp">
           ${[15, 20, 30].map((value) => `<option value="${value}" ${breaker.amp === value ? "selected" : ""}>${value}</option>`).join("")}
         </select></label>
+        <p class="${over ? "note power-warn" : "note"}">接続機器の合計 ${formatAmp(load.sum)}A / ブレーカー ${breaker.amp}A${load.missing ? `。電流の記入がない機器 ${load.missing}` : ""}</p>
         <label>用途<select id="power-role" data-power-field="role">
-          ${[["dedicated", "専用"], ["general", "一般"], ["spare", "予備"]].map(([value, label]) => `<option value="${value}" ${breaker.role === value ? "selected" : ""}>${label}</option>`).join("")}
+          ${[["dedicated", "専用"], ["general", "汎用"], ["spare", "予備"]].map(([value, label]) => `<option value="${value}" ${breaker.role === value ? "selected" : ""}>${label}</option>`).join("")}
+        </select></label>
+        <p class="note">汎用はコンセントを複数置けます。専用はコンセント1箇所と機器1つです。いま ${sockets.length} 箇所です。</p>
+        <label>電源<select id="power-supply" data-power-field="supply">
+          <option value="" ${breaker.supply === "acgc" ? "" : "selected"}>通常</option>
+          <option value="acgc" ${breaker.supply === "acgc" ? "selected" : ""}>AC-GC</option>
         </select></label>
         <label>相<select id="power-phase" data-power-field="phase">
           ${["L1", "L2", "L1L2", "3P"].map((value) => `<option value="${value}" ${breaker.phase === value ? "selected" : ""}>${value}</option>`).join("")}
         </select></label>
-        <label>機器<select id="power-item" data-power-field="itemId">
-          <option value="">なし</option>
-          ${items.map((entry) => `<option value="${entry.id}" ${breaker.itemId === entry.id ? "selected" : ""}>${esc(entry.name)}</option>`).join("")}
-        </select></label>
+        <p class="note">接続する機器</p>
+        <div class="power-links">${boxes || `<p class="note">配置した機器がありません。</p>`}</div>
       </div>
     `;
   }
@@ -978,10 +1099,15 @@ function powerEditor(plan, ui) {
     return `
       <div class="side-block">
         <h2>${esc(outletText(outlet))}</h2>
+        <label>X mm<input id="power-x" data-power-field="x" type="number" step="1" value="${Math.round(outlet.x)}" /></label>
+        <label>Y mm<input id="power-y" data-power-field="y" type="number" step="1" value="${Math.round(outlet.y)}" /></label>
         <label>回路<select id="power-breaker" data-power-field="breakerId">
           <option value="">未接続</option>
           ${options}
         </select></label>
+        ${outlet.kind === "switch" ? "" : `<label>口数<select id="power-ways" data-power-field="ways">
+          ${[1, 2, 3].map((value) => `<option value="${value}" ${outletWays(outlet) === value ? "selected" : ""}>${value}</option>`).join("")}
+        </select></label>`}
         ${outlet.kind === "switch" ? `<label>電流 A<select id="power-amp" data-power-field="amp">${[15, 20, 30].map((value) => `<option value="${value}" ${outlet.amp === value ? "selected" : ""}>${value}</option>`).join("")}</select></label>` : ""}
       </div>
     `;
@@ -1069,13 +1195,52 @@ export function bindPower(sidebar, store, ui, refresh) {
         const row = list.find((entry) => entry.id === sel.ids[0]);
         if (!row) return;
         if (field === "mainAmp" || field === "slots" || field === "amp") row[field] = Number(input.value) || row[field];
-        else if (field === "itemId" || field === "breakerId") row[field] = input.value || null;
-        else if (field === "voltage") {
+        else if (field === "x" || field === "y") row[field] = Number(input.value) || 0;
+        else if (field === "ways") row.ways = [1, 2, 3].includes(Number(input.value)) ? Number(input.value) : row.ways;
+        else if (field === "supply") row.supply = input.value === "acgc" ? "acgc" : "";
+        else if (field === "itemId") row.itemId = input.value || null;
+        else if (field === "breakerId") {
+          row.breakerId = input.value || null;
+          claimDedicatedSocket(plan, row);
+        } else if (field === "voltage") {
           row.voltage = input.value;
           row.phase = phaseFor(input.value, plan, row.panelId);
+        } else if (field === "role") {
+          row.role = input.value;
+          if (row.role === "dedicated") {
+            const sockets = (plan.outlets || []).filter((entry) => entry.breakerId === row.id && entry.kind !== "switch");
+            for (const extra of sockets.slice(1)) extra.breakerId = null;
+            row.itemIds = breakerItemIds(row).slice(0, 1);
+            row.itemId = row.itemIds[0] || null;
+          }
         } else row[field] = input.value;
       });
       refresh();
     });
   });
+  sidebar.querySelectorAll("[data-power-item]").forEach((input) => {
+    input.addEventListener("change", () => {
+      const sel = ui.selection;
+      if (sel?.kind !== "breaker") return;
+      store.update((plan) => {
+        const breaker = plan.breakers.find((entry) => entry.id === sel.ids[0]);
+        if (!breaker) return;
+        const id = input.dataset.powerItem;
+        let ids = breakerItemIds(breaker).filter((value) => value !== id);
+        if (input.checked) ids = breaker.role === "dedicated" ? [id] : [...ids, id];
+        breaker.itemIds = ids;
+        breaker.itemId = ids[0] || null;
+      });
+      refresh();
+    });
+  });
+}
+
+function claimDedicatedSocket(plan, outlet) {
+  const breaker = (plan.breakers || []).find((row) => row.id === outlet?.breakerId);
+  if (!breaker || breaker.role !== "dedicated") return;
+  for (const other of plan.outlets || []) {
+    if (other.id === outlet.id || other.kind === "switch") continue;
+    if (other.breakerId === breaker.id) other.breakerId = null;
+  }
 }

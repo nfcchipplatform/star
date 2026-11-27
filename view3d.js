@@ -8,9 +8,9 @@ import { SSAOPass } from "three/addons/postprocessing/SSAOPass.js";
 import { lookupItem } from "./catalog.js?v=20261028d";
 import { flowById, gradeById, pressureMarks } from "./env.js?v=20261111u";
 import { centroid, distanceToBoundary, edgeGeometry, outlinePoints, pointInRoom } from "./geometry.js?v=20261022d";
-import { cutsForWall, hingePoint, leafSwing, openingCenter } from "./openings.js?v=20261022f";
+import { cutsForWall, hingePoint, leafSwing, openingCenter, partitionCuts, partitionEdge } from "./openings.js?v=20261127b";
 import { snapValue } from "./store.js?v=20261111u";
-import { counterTop, seatItems, shiftGuests } from "./surface.js?v=20261028d";
+import { counterTop, seatItems, shiftGuests } from "./surface.js?v=20261127b";
 
 const BRIGHTNESS = [0.45, 0.85, 1.25];
 const EXPOSURE = [0.72, 1.02, 1.32];
@@ -425,6 +425,10 @@ function resize() {
   }
 
   function addRoom(room, plan, ceiling) {
+    if (room.partition) {
+      addPartition(room, plan, ceiling);
+      return;
+    }
     const lift = Number(room.raisedFloor) || 0;
     const floorH = 40 + lift;
     const floorGeom = floorGeometry(room, 0, floorH);
@@ -667,6 +671,7 @@ function resize() {
     const itemRoom = roomFor(entry, plan);
     let here = null;
     for (let i = (plan.rooms || []).length - 1; i >= 0; i -= 1) {
+      if (plan.rooms[i].partition) continue;
       if (pointInRoom(plan.rooms[i], x, z)) {
         here = plan.rooms[i];
         break;
@@ -776,6 +781,27 @@ function resize() {
       if (entry.id === id || entry.hostId === id) starts[entry.id] = { x: entry.x, y: entry.y };
     }
     return starts;
+  }
+
+  function addPartition(room, plan, ceiling) {
+    const edge = partitionEdge(room);
+    const span = edgeGeometry(room, edge.index + 1);
+    const thickness = Math.max(40, span.length || Number(plan.settings.wall) || 150);
+    const lift = Number(room.raisedFloor) || 0;
+    const height = Math.max(100, ceiling - lift);
+    const material = finishMaterial({ color: room.wallColor || "#d7dde4", kind: "wall", side: THREE.DoubleSide });
+    const cuts = partitionCuts(plan, room, false)
+      .map((cut) => ({
+        a: clamp(cut.a, 0, edge.length),
+        b: clamp(cut.b, 0, edge.length),
+        bottom: clamp(lift + (Number(cut.sill) || 0), lift, ceiling),
+        top: clamp(lift + (Number(cut.sill) || 0) + (Number(cut.h) || 0), lift, ceiling),
+      }))
+      .filter((cut) => cut.b - cut.a > 20 && cut.top - cut.bottom > 20);
+    const boxes = wallPieces(0, edge.length, lift, height, mergeCuts(cuts));
+    const plain = { miter: false, vertex: edge.a, innerA: edge.a, innerB: edge.a };
+    const end = { miter: false, vertex: edge.b, innerA: edge.b, innerB: edge.b };
+    for (const box of boxes) placeWallBox(edge, box, thickness, material, plain, end, { start: true, end: true });
   }
 
   function addWalls(room, plan, ceiling) {
@@ -1746,6 +1772,8 @@ frame.last = now;
             startY: entry.y,
             originX: point.x,
             originZ: point.z,
+            sx: event.clientX,
+            sy: event.clientY,
             starts: slideStarts(store.get(), entry.id),
             pending: true,
           };
@@ -1787,6 +1815,7 @@ frame.last = now;
       }
       const point = pointerOnPlane(event, itemBaseY(entry, plan, plan.settings.ceiling) + 30);
       if (!point) return;
+      if (slide.pending && Math.hypot(event.clientX - slide.sx, event.clientY - slide.sy) < 4) return;
       const steps = [plan.settings.module / plan.settings.division, (Number(plan.settings.wall) || 150) / 2];
       const enabled = plan.settings.snap !== false;
       const x = snapValue(slide.startX + (point.x - slide.originX), steps, enabled);
@@ -1843,10 +1872,11 @@ frame.last = now;
 function roomFor(entry, plan) {
   if (entry.roomId) {
     const named = plan.rooms.find((room) => room.id === entry.roomId);
-    if (named) return named;
+    if (named && !named.partition) return named;
   }
   for (let i = plan.rooms.length - 1; i >= 0; i -= 1) {
     const room = plan.rooms[i];
+    if (room.partition) continue;
     if (pointInRoom(room, entry.x, entry.y)) return room;
   }
   return null;

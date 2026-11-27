@@ -1,14 +1,14 @@
-﻿import { bookToPlan, planToBook } from "./book.js?v=20261113b";
-import { insertPoint, outlinePoints, removePoint, roomArea, scaleRoom, setEdgeArc } from "./geometry.js?v=20261022d";
+﻿import { bookToPlan, planToBook } from "./book.js?v=20261127b";
+import { edgeGeometry, edgeLength, innerSize, insertPoint, outlinePoints, removePoint, roomArea, scaleRoomInner, setEdgeArc } from "./geometry.js?v=20261127a";
 import { ROOM_TYPES, catalogTemplateCsv, categoryTree, importUserCatalog, loadSharedCatalog, lookupItem } from "./catalog.js?v=20261028d";
 import { bindEnv, envPanel } from "./env.js?v=20261113b";
-import { readTables, writeWorkbook } from "./excelio.js?v=20261113b";
-import { attachLeaf, clampOpenings, hingeForHand, noteRemovedVertex, resizeOpening, splitEdgeOpenings } from "./openings.js?v=20261022f";
-import { bindPower, powerPanel } from "./power.js?v=20261113b";
-import { createStore, uid } from "./store.js?v=20261113b";
-import { seatItems } from "./surface.js?v=20261028d";
+import { readTables, writeWorkbook } from "./excelio.js?v=20261127b";
+import { attachLeaf, clampOpenings, hingeForHand, nearestWall, noteRemovedVertex, resizeOpening, setOpeningFromStart, splitEdgeOpenings } from "./openings.js?v=20261127b";
+import { bindPower, powerEditor, powerPanel } from "./power.js?v=20261127b";
+import { createStore, uid } from "./store.js?v=20261127b";
+import { attachCounter, seatItems, shiftGuests } from "./surface.js?v=20261127b";
 import { mountSpecs } from "./specs.js?v=20261113b";
-import { createView2d } from "./view2d.js?v=20261113b";
+import { createView2d } from "./view2d.js?v=20261127b";
 
 const store = createStore();
 const ui = createController();
@@ -245,6 +245,8 @@ window.addEventListener("keydown", (event) => {
   } else if (!typing && (event.key === "Delete" || event.key === "Backspace")) {
     event.preventDefault();
     deleteSelection();
+  } else if (!typing && (event.key === "ArrowLeft" || event.key === "ArrowRight" || event.key === "ArrowUp" || event.key === "ArrowDown")) {
+    nudgeSelection(event);
   }
 });
 
@@ -277,7 +279,7 @@ async function setMode(next) {
   document.querySelector("#mode-3d").classList.toggle("active", next === "3d");
   document.querySelector("#view-toggle").hidden = next !== "3d";
   if (next === "3d" && !view3d) {
-    const mod = await import("./view3d.js?v=20261113b");
+    const mod = await import("./view3d.js?v=20261127b");
     view3d = mod.createView3d(document.querySelector("#view3d"), store, ui);
     view3d.setSelection(ui.selection);
   }
@@ -336,6 +338,7 @@ function bindSidebar() {
       plan.settings.division = Number(event.target.value);
     });
   });
+  sidebar.querySelector("#wall-tool")?.addEventListener("click", () => ui.setTool("wall"));
   sidebar.querySelector("#measure")?.addEventListener("click", () => ui.setTool("measure"));
   sidebar.querySelector("#select-tool")?.addEventListener("click", () => ui.setTool("select"));
   sidebar.querySelector("#placed-visible")?.addEventListener("click", () => ui.setShowPlaced(!ui.showPlaced));
@@ -377,6 +380,16 @@ function bindSidebar() {
     else renderSidebar();
   });
   sidebar.querySelector("#add-custom")?.addEventListener("click", addCustomItem);
+  sidebar.querySelectorAll("[data-custom-del]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const id = button.dataset.customDel;
+      store.update((plan) => {
+        plan.customItems = (plan.customItems || []).filter((entry) => entry.id !== id);
+      });
+      if (ui.catalogId === id) ui.setTool("select");
+      else renderSidebar();
+    });
+  });
   sidebar.querySelector("#catalog-template")?.addEventListener("click", (event) => {
     event.preventDefault();
     downloadText(catalogTemplateCsv(), "catalog-template.csv");
@@ -435,9 +448,12 @@ function layoutPanel() {
       </div>
       <h2>部屋</h2>
       ${rooms}
+      <button type="button" id="wall-tool" class="${ui.tool === "wall" ? "active" : ""}">部屋の中の壁</button>
+      <p class="note">ドラッグして壁を引きます。扉は、配置のドアをその壁の上で置きます。</p>
     </div>
     <div class="side-block">
       <h2>開口</h2>
+      <button type="button" data-opening="passage" class="${ui.tool === "opening" && ui.openingPreset === "passage" ? "active" : ""}">通路</button>
       <button type="button" data-opening="full" class="${ui.tool === "opening" && ui.openingPreset === "full" ? "active" : ""}">壁抜き</button>
       <button type="button" data-opening="hole" class="${ui.tool === "opening" && ui.openingPreset === "hole" ? "active" : ""}">開口部</button>
       <button type="button" data-opening="waist" class="${ui.tool === "opening" && ui.openingPreset === "waist" ? "active" : ""}">腰壁</button>
@@ -486,6 +502,7 @@ function itemPanel() {
       </div>
       <h2>アイテム</h2>
       <div class="tree">${renderTree(categoryTree(plan.customItems))}</div>
+      <p class="note">十字キーで移動します。Shiftキーで1mmです。</p>
     </div>
     <div class="side-block">
       <h2>器具を追加</h2>
@@ -532,12 +549,20 @@ function planLightsToggle() {
 }
 
 function renderTree(nodes) {
+  const custom = new Set((store.get().customItems || []).map((entry) => entry.id));
+  return renderTreeNodes(nodes, custom);
+}
+
+function renderTreeNodes(nodes, custom) {
   return nodes.map((node) => {
     const leaves = node.items.map((entry) => {
       const active = ui.catalogId === entry.id ? "active" : "";
-      return `<button type="button" data-cat="${entry.id}" class="${active}">${escapeHtml(entry.name)}</button>`;
+      const remove = custom.has(entry.id)
+        ? `<button type="button" data-custom-del="${entry.id}">削除</button>`
+        : "";
+      return `<div class="tree-row"><button type="button" data-cat="${entry.id}" class="${active}">${escapeHtml(entry.name)}</button>${remove}</div>`;
     }).join("");
-    const children = node.children.length ? renderTree(node.children) : "";
+    const children = node.children.length ? renderTreeNodes(node.children, custom) : "";
     return `<details open><summary>${escapeHtml(node.name)}</summary>${leaves}${children}</details>`;
   }).join("");
 }
@@ -582,6 +607,7 @@ function propsPanel() {
   }
   if (sel.kind === "room") return roomProps(sel.objs[0]);
   if (sel.kind === "opening") return openingProps(sel.objs[0]);
+  if (sel.kind === "outlet" || sel.kind === "breaker" || sel.kind === "panel") return powerEditor(store.get(), ui);
   if (sel.kind === "underlay") return `<div class="props"><h2>下絵</h2><button type="button" id="delete-sel">削除</button></div>`;
   return itemProps(sel.objs[0]);
 }
@@ -599,7 +625,7 @@ function openingProps(opening) {
   const leaf = plan.items.find((entry) => entry.openingId === opening.id);
   const cat = leaf ? lookupItem(leaf.catalogId, plan.customItems) : null;
   const swing = cat?.swing || (leaf?.leaf === "window" ? "window" : "");
-  const names = { full: "壁抜き", hole: "開口部", waist: "腰壁" };
+  const names = { full: "壁抜き", hole: "開口部", waist: "腰壁", passage: "通路" };
   const selectedId = shownDoorId(opening, leaf);
   const options = [
     ["", "建具なし"],
@@ -621,6 +647,9 @@ function openingProps(opening) {
     <label>幅 mm<input data-field="w" type="number" min="200" value="${Math.round(opening.w)}" /></label>
     <label>高さ mm<input data-field="h" type="number" min="200" value="${Math.round(opening.h)}" /></label>
     <label>床からの高さ mm<input data-field="sill" type="number" min="0" value="${Math.round(opening.sill)}" /></label>
+    <label>始点から開口の始端 mm<input data-along="start" type="number" min="0" value="${Math.round(opening.along - opening.w / 2)}" /></label>
+    <label>始点から開口の終端 mm<input data-along="end" type="number" min="0" value="${Math.round(opening.along + opening.w / 2)}" /></label>
+    <p class="note">始点は、この壁を描き始めた角です。扉の端を壁から 800mm に置くときは、その端の欄へ 800 と入れます。</p>
     <label>建具<select id="leaf-type">${options}</select></label>
     ${color}
     ${hinge}
@@ -629,14 +658,18 @@ function openingProps(opening) {
 }
 
 function roomProps(room) {
+  if (room.partition) return partitionProps(room);
   const pick = ui.wallPick?.roomId === room.id ? ui.wallPick : null;
   const edge = pick?.edgeIndex != null ? room.edges?.[pick.edgeIndex] : null;
+  const wall = Number(store.get().settings.wall) || 0;
+  const inner = innerSize(room, wall);
   return `<div class="props">
     <h2>${escapeHtml(room.name || "部屋")}</h2>
-    <p class="note">床面積 ${(roomArea(room) / 1e6).toFixed(2)} ㎡</p>
+    <p class="note">内法 ${(roomArea(room, wall) / 1e6).toFixed(2)} ㎡</p>
+    <p class="note">外形 ${Math.round(room.w)} × ${Math.round(room.h)} mm</p>
     <label>名称<input data-field="name" data-kind="text" type="text" value="${escapeHtml(room.name || "")}" /></label>
-    <label>幅 mm<input data-field="w" type="number" value="${Math.round(room.w)}" /></label>
-    <label>奥行 mm<input data-field="h" type="number" value="${Math.round(room.h)}" /></label>
+    <label>内法幅 mm<input data-field="innerW" type="number" min="200" value="${Math.round(inner.w)}" /></label>
+    <label>内法奥行 mm<input data-field="innerH" type="number" min="200" value="${Math.round(inner.h)}" /></label>
     <label>床材<input data-field="floorFinish" data-kind="text" type="text" value="${escapeHtml(room.floorFinish || "床")}" /></label>
     <label>床の色<input data-field="floorColor" data-kind="color" type="color" value="${room.floorColor || room.color}" /></label>
     <label>壁材<input data-field="wallFinish" data-kind="text" type="text" value="${escapeHtml(room.wallFinish || "壁")}" /></label>
@@ -650,6 +683,25 @@ function roomProps(room) {
     <button type="button" id="arc-flip">円弧の向きを反対</button>
     <button type="button" id="straight-edge">この辺を直線に戻す</button>
     <button type="button" id="dup">複製</button>
+    <button type="button" id="delete-sel">削除</button>
+  </div>`;
+}
+
+function partitionProps(room) {
+  const count = room.points?.length || 0;
+  let length = 0;
+  let thick = Infinity;
+  for (let index = 0; index < count; index += 1) {
+    const span = edgeLength(room, index);
+    length = Math.max(length, span);
+    thick = Math.min(thick, span);
+  }
+  if (!Number.isFinite(thick)) thick = 0;
+  return `<div class="props">
+    <h2>${escapeHtml(room.name || "壁")}</h2>
+    <p class="note">長さ ${Math.round(length)} mm、厚さ ${Math.round(thick)} mm</p>
+    <label>名称<input data-field="name" data-kind="text" type="text" value="${escapeHtml(room.name || "")}" /></label>
+    <label>壁の色<input data-field="wallColor" data-kind="color" type="color" value="${room.wallColor || "#8e98a3"}" /></label>
     <button type="button" id="delete-sel">削除</button>
   </div>`;
 }
@@ -737,12 +789,23 @@ function itemProps(entry) {
     ? `<label>取付高さ mm<input data-field="z" type="number" value="${Math.round(entry.z || 0)}" ${read} /></label>`
     : "";
   const rotField = wall && !isLight ? "" : `<label>角度<input data-field="rot" type="number" step="1" value="${entry.rot}" ${read} /></label>`;
+  const mount = entry.hostId ? "counter" : entry.place === "wall" ? "wall" : entry.place === "ceiling" ? "ceiling" : "floor";
+  const upright = turned(entry.rot);
+  const mountField = entry.openingId ? "" : `<label>設置<select id="mount" ${locked ? "disabled" : ""}>
+      <option value="floor" ${mount === "floor" ? "selected" : ""}>床置き</option>
+      <option value="counter" ${mount === "counter" ? "selected" : ""}>卓上</option>
+      <option value="wall" ${mount === "wall" ? "selected" : ""}>壁付け</option>
+      <option value="ceiling" ${mount === "ceiling" ? "selected" : ""}>天井</option>
+    </select></label>`;
+  const turn = wall && !isLight ? "" : `<button type="button" id="stand" ${locked ? "disabled" : ""}>${upright ? "横にする" : "縦にする"}</button>`;
   return `<div class="props">
     <h2>${escapeHtml(entry.name)}</h2>
     ${locked ? `<p class="note">Lock中</p>` : ""}
     <label>幅 mm<input data-field="w" type="number" min="50" value="${Math.round(entry.w)}" ${read} /></label>
     <label>奥行 mm<input data-field="d" type="number" min="50" value="${Math.round(entry.d)}" ${read} /></label>
+    <p class="note">幅と奥行は機器の寸法です。縦に置くときは「縦にする」で向きだけ変えます。</p>
     <label>高さ mm<input data-field="h" type="number" min="50" value="${Math.round(entry.h)}" ${read} /></label>
+    ${mountField}
     ${heightField}
     ${rotField}
     ${hostLine(entry)}
@@ -765,6 +828,7 @@ function itemProps(entry) {
     ${home}
     ${light}
     ${wall || locked ? "" : `<button type="button" id="rotate">回転</button>`}
+    ${turn}
     <button type="button" id="dup">複製</button>
     <button type="button" id="delete-sel">削除</button>
     <label class="check lock-check">Lock<input id="item-lock" type="checkbox" ${locked ? "checked" : ""} /></label>
@@ -782,13 +846,25 @@ function bindProps() {
           if (!opening) return;
           resizeOpening(plan, opening, { [input.dataset.field]: input.value });
         });
+        renderSidebar();
         return;
       }
+      let refreshRoom = false;
       store.update((plan) => {
         const list = sel.kind === "room" ? plan.rooms : plan.items;
         const obj = list.find((row) => row.id === sel.ids[0]);
         if (!obj) return;
         const field = input.dataset.field;
+        if (sel.kind === "room" && (field === "innerW" || field === "innerH")) {
+          const wall = Number(plan.settings.wall) || 0;
+          const size = innerSize(obj, wall);
+          const nextW = field === "innerW" ? Number(input.value) : size.w;
+          const nextH = field === "innerH" ? Number(input.value) : size.h;
+          scaleRoomInner(obj, nextW, nextH, wall);
+          clampOpenings(plan, obj);
+          refreshRoom = true;
+          return;
+        }
         if (sel.kind === "item" && obj.locked && ["w", "d", "h", "rot", "z"].includes(field)) return;
         if (sel.kind === "item" && ["w", "d", "h"].includes(field)) {
           const max = field === "h" ? 12000 : 20000;
@@ -799,12 +875,20 @@ function bindProps() {
           const half = Math.max(50, Number(obj.h) || 50) / 2;
           obj.z = clamp(Number(obj.z) || half, half, Math.max(half, ceiling - half));
         }
-        if (sel.kind === "room" && (input.dataset.field === "w" || input.dataset.field === "h")) {
-          scaleRoom(obj, obj.w, obj.h);
-          clampOpenings(plan, obj);
-        }
         if (sel.kind === "item") settleAround(plan, obj.id);
       });
+      if (refreshRoom) renderSidebar();
+    });
+  });
+  sidebar.querySelectorAll("[data-along]").forEach((input) => {
+    input.addEventListener("change", () => {
+      const sel = ui.selection;
+      if (sel?.kind !== "opening" || sel.ids.length !== 1) return;
+      store.update((plan) => {
+        const opening = plan.openings.find((row) => row.id === sel.ids[0]);
+        if (opening) setOpeningFromStart(plan, opening, input.value, input.dataset.along);
+      });
+      renderSidebar();
     });
   });
   sidebar.querySelector("#leaf-type")?.addEventListener("change", (event) => {
@@ -861,6 +945,13 @@ function bindProps() {
   sidebar.querySelector("#delete-sel")?.addEventListener("click", deleteSelection);
   sidebar.querySelector("#dup")?.addEventListener("click", duplicateSelection);
   sidebar.querySelector("#rotate")?.addEventListener("click", rotateSelection);
+  sidebar.querySelector("#stand")?.addEventListener("click", standSelection);
+  sidebar.querySelector("#mount")?.addEventListener("change", (event) => {
+    updateSelectedItem((entry, plan) => {
+      applyMount(plan, entry, event.target.value);
+    });
+    ui.select(ui.selection);
+  });
   sidebar.querySelector("#add-vertex")?.addEventListener("click", addVertex);
   sidebar.querySelector("#remove-vertex")?.addEventListener("click", removeVertex);
   sidebar.querySelector("#arc-edge")?.addEventListener("click", () => curveEdge(1));
@@ -899,7 +990,7 @@ function updateSelectedItem(mutator) {
   if (sel?.kind !== "item" || sel.ids.length !== 1) return;
   store.update((plan) => {
     const entry = plan.items.find((row) => row.id === sel.ids[0]);
-    if (entry) mutator(entry);
+    if (entry) mutator(entry, plan);
   });
 }
 
@@ -936,9 +1027,60 @@ function selectionState() {
   if (!sel) return null;
   const plan = store.get();
   if (sel.kind === "underlay") return plan.underlay ? { kind: "underlay", objs: [plan.underlay] } : null;
+  if (sel.kind === "outlet" || sel.kind === "breaker" || sel.kind === "panel") {
+    const list = sel.kind === "outlet" ? plan.outlets : sel.kind === "breaker" ? plan.breakers : plan.panels;
+    const objs = sel.ids.map((id) => (list || []).find((row) => row.id === id)).filter(Boolean);
+    return objs.length ? { kind: sel.kind, objs } : null;
+  }
   const list = sel.kind === "room" ? plan.rooms : sel.kind === "opening" ? plan.openings : plan.items;
   const objs = sel.ids.map((id) => list.find((row) => row.id === id)).filter(Boolean);
   return objs.length ? { kind: sel.kind, objs } : null;
+}
+
+function nudgeSelection(event) {
+  const sel = ui.selection;
+  if (!sel || !["item", "outlet", "panel"].includes(sel.kind)) return;
+  const plan = store.get();
+  const grid = (Number(plan.settings.module) || 1000) / (Number(plan.settings.division) || 1);
+  const step = event.shiftKey ? 1 : (plan.settings.snap === false ? 10 : grid);
+  const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
+  const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
+  if (sel.kind === "item") {
+    const movable = sel.ids.filter((id) => {
+      const entry = plan.items.find((row) => row.id === id);
+      return entry && !entry.locked && !entry.openingId;
+    });
+    if (!movable.length) return;
+    event.preventDefault();
+    store.update((draft) => {
+      const starts = {};
+      for (const entry of draft.items) {
+        if (movable.includes(entry.id) || (entry.hostId && movable.includes(entry.hostId))) {
+          starts[entry.id] = { x: entry.x, y: entry.y };
+        }
+      }
+      for (const id of movable) {
+        const entry = draft.items.find((row) => row.id === id);
+        if (!entry) continue;
+        entry.x += dx;
+        entry.y += dy;
+      }
+      shiftGuests(draft, movable, starts);
+    });
+    return;
+  }
+  const list = sel.kind === "outlet" ? plan.outlets : plan.panels;
+  if (!sel.ids.some((id) => (list || []).some((row) => row.id === id))) return;
+  event.preventDefault();
+  store.update((draft) => {
+    const rows = sel.kind === "outlet" ? draft.outlets : draft.panels;
+    for (const id of sel.ids) {
+      const row = (rows || []).find((entry) => entry.id === id);
+      if (!row) continue;
+      row.x += dx;
+      row.y += dy;
+    }
+  });
 }
 
 function deleteSelection() {
@@ -967,7 +1109,8 @@ function deleteSelection() {
       }
       plan.items = plan.items.filter((entry) => !remove.has(entry.id));
       for (const breaker of plan.breakers || []) {
-        if (remove.has(breaker.itemId)) breaker.itemId = null;
+        if (Array.isArray(breaker.itemIds)) breaker.itemIds = breaker.itemIds.filter((id) => !remove.has(id));
+        if (remove.has(breaker.itemId)) breaker.itemId = breaker.itemIds?.[0] || null;
       }
     }
     if (sel.kind === "panel") {
@@ -1037,6 +1180,56 @@ function duplicateSelection() {
     if (sel.kind === "item") seatItems(plan, created);
   });
   if (created.length) ui.select({ kind: sel.kind, ids: created });
+}
+
+function turned(rot) {
+  const value = ((Number(rot) || 0) % 360 + 360) % 360;
+  const folded = Math.abs((value % 180) - 90);
+  return folded < 45 || folded > 135;
+}
+
+function standSelection() {
+  const sel = ui.selection;
+  if (sel?.kind !== "item") return;
+  const targets = store.get().items.filter((entry) => sel.ids.includes(entry.id) && entry.place !== "wall" && !entry.openingId && !entry.locked);
+  if (!targets.length) return;
+  store.update((plan) => {
+    for (const entry of plan.items) {
+      if (!targets.some((row) => row.id === entry.id)) continue;
+      entry.rot = turned(entry.rot) ? 0 : 90;
+    }
+  });
+  ui.select(ui.selection);
+}
+
+function applyMount(plan, entry, mode) {
+  if (!entry || entry.locked || entry.openingId) return;
+  if (mode === "counter") {
+    attachCounter(plan, entry);
+    return;
+  }
+  entry.hostId = null;
+  if (mode === "ceiling") {
+    entry.place = "ceiling";
+    return;
+  }
+  if (mode === "wall") {
+    entry.place = "wall";
+    if (!Number(entry.z)) entry.z = 1200;
+    const wall = nearestWall(plan.rooms, entry.x, entry.y);
+    if (!wall || wall.dist > 900) return;
+    const edge = edgeGeometry(wall.room, wall.edgeIndex);
+    const inset = (Number(plan.settings.wall) || 150) + (Number(entry.d) || 0) / 2;
+    const normal = edge.inwardAt(wall.along);
+    entry.x = wall.px + normal.x * inset;
+    entry.y = wall.py + normal.y * inset;
+    entry.rot = Math.round((edge.tangentAt(wall.along) * 180) / Math.PI);
+    entry.roomId = wall.room.partition ? null : wall.room.id;
+    entry.edgeIndex = wall.edgeIndex;
+    return;
+  }
+  entry.place = "floor";
+  entry.z = 0;
 }
 
 function rotateSelection() {

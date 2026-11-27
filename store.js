@@ -1,8 +1,8 @@
 import { normalizeEnv } from "./env.js?v=20261111t";
 import { ensureRoom, nearestEdge } from "./geometry.js";
-import { migrateOpenings } from "./openings.js?v=20261022f";
-import { normalizePower } from "./power.js?v=20261111t";
-import { clearMissingHosts } from "./surface.js?v=20261028d";
+import { migrateOpenings } from "./openings.js?v=20261127b";
+import { normalizePower } from "./power.js?v=20261127b";
+import { clearMissingHosts } from "./surface.js?v=20261127b";
 
 const STORAGE_KEY = "neosupo-star-beta8-plans-v1";
 

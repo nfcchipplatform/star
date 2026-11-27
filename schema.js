@@ -24,6 +24,7 @@ export const EQUIPMENT_HEADERS = [
   "W_mm",
   "D_mm",
   "H_mm",
+  "向き",
   "重量_kg",
   "電気",
   "給水",

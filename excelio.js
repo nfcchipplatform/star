@@ -1,5 +1,5 @@
 import { ENV_HEADERS } from "./env.js?v=20261111t";
-import { POWER_HEADERS } from "./power.js?v=20261111t";
+import { POWER_HEADERS } from "./power.js?v=20261127b";
 import {
   DRAWING_HEADERS,
   EQUIPMENT_HEADERS,

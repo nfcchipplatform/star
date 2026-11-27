@@ -4,7 +4,7 @@ export function nearestWall(rooms, x, y) {
   let best = null;
   for (const room of rooms || []) {
     if (!room.points?.length) ensureRoom(room);
-    const hit = nearestEdge(room, x, y);
+    const hit = room.partition ? nearestLongEdge(room, x, y) : nearestEdge(room, x, y);
     if (!hit) continue;
     const inside = pointInRoom(room, x, y);
     if (!best || hit.dist < best.dist - 0.5 || (Math.abs(hit.dist - best.dist) <= 0.5 && inside && !best.inside)) {
@@ -40,6 +40,12 @@ export function createOpening(room, edgeIndex, point, preset, ceiling) {
     w = length;
     sill = Math.min(2000, height - 200);
     h = Math.max(200, height - sill);
+  } else if (preset === "passage") {
+    w = Math.min(900, length);
+    h = height;
+    sill = 0;
+    const hit = nearestEdge(room, point.x, point.y);
+    along = hit?.edgeIndex === wall.index ? hit.along : length / 2;
   } else {
     w = Math.min(1000, length);
     h = Math.min(1000, height - 1000);
@@ -80,6 +86,18 @@ export function moveOpening(plan, opening, x, y) {
   opening.wallSide = null;
   opening.w = Math.min(opening.w, length);
   opening.along = clamp(hit.along, opening.w / 2, Math.max(opening.w / 2, length - opening.w / 2));
+}
+
+export function setOpeningFromStart(plan, opening, distance, at) {
+  const room = (plan.rooms || []).find((entry) => entry.id === opening.roomId);
+  if (!room) return;
+  const wall = edgeGeometry(room, opening.edgeIndex || 0);
+  const length = Math.max(200, wall.length);
+  const w = Math.min(Number(opening.w) || 200, length);
+  const fromStart = Math.max(0, Number(distance) || 0);
+  const along = at === "end" ? fromStart - w / 2 : fromStart + w / 2;
+  opening.along = clamp(along, w / 2, Math.max(w / 2, length - w / 2));
+  syncLeaves(plan);
 }
 
 export function resizeOpening(plan, opening, patch) {
@@ -398,6 +416,79 @@ export function noteRemovedVertex(plan, roomId, index, count) {
     } else if (opening.edgeIndex === index) opening.edgeIndex = index - 1;
     else if (opening.edgeIndex > index) opening.edgeIndex -= 1;
   }
+}
+
+export function partitionEdge(room) {
+  if (!room.points?.length) ensureRoom(room);
+  let index = 0;
+  let length = 0;
+  for (let i = 0; i < room.points.length; i += 1) {
+    const edge = edgeGeometry(room, i);
+    if (edge.length > length) {
+      length = edge.length;
+      index = i;
+    }
+  }
+  return edgeGeometry(room, index);
+}
+
+export function partitionCuts(plan, room, walkableOnly = false) {
+  if (!room?.points?.length) return [];
+  const edge = partitionEdge(room);
+  const cuts = [];
+  for (const opening of plan.openings || []) {
+    if (opening.roomId !== room.id || opening.edgeIndex == null) continue;
+    const host = edgeGeometry(room, opening.edgeIndex);
+    const center = host.pointAt(Number(opening.along) || 0);
+    const along = projectAlong(edge, center);
+    const half = (Number(opening.w) || 0) / 2;
+    const a = Math.max(along - half, 0);
+    const b = Math.min(along + half, edge.length);
+    const walkable = (Number(opening.sill) || 0) < 80;
+    if (walkableOnly && !walkable) continue;
+    if (b - a > 20) {
+      cuts.push({
+        a,
+        b,
+        sill: Number(opening.sill) || 0,
+        h: Number(opening.h) || 0,
+        id: opening.id,
+        walkable,
+      });
+    }
+  }
+  return cuts.sort((p, q) => p.a - q.a);
+}
+
+function nearestLongEdge(room, x, y) {
+  const lengths = [];
+  let longest = 0;
+  for (let index = 0; index < room.points.length; index += 1) {
+    const length = edgeGeometry(room, index).length;
+    lengths.push(length);
+    if (length > longest) longest = length;
+  }
+  let best = null;
+  for (let index = 0; index < room.points.length; index += 1) {
+    if (lengths[index] < longest * 0.6) continue;
+    const edge = edgeGeometry(room, index);
+    const dx = edge.b.x - edge.a.x;
+    const dy = edge.b.y - edge.a.y;
+    const len2 = dx * dx + dy * dy || 1;
+    const t = Math.min(1, Math.max(0, ((x - edge.a.x) * dx + (y - edge.a.y) * dy) / len2));
+    const px = edge.a.x + dx * t;
+    const py = edge.a.y + dy * t;
+    const dist = Math.hypot(x - px, y - py);
+    if (!best || dist < best.dist) best = { edgeIndex: index, dist, x: px, y: py, along: t * edge.length };
+  }
+  return best;
+}
+
+function projectAlong(edge, point) {
+  const dx = edge.b.x - edge.a.x;
+  const dy = edge.b.y - edge.a.y;
+  const len = Math.hypot(dx, dy) || 1;
+  return ((point.x - edge.a.x) * dx + (point.y - edge.a.y) * dy) / len;
 }
 
 function mapOpening(hostRoom, opening, targetRoom, targetIndex, tol) {

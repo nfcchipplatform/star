@@ -26,14 +26,41 @@ export function findHost(items, guest) {
   for (const host of items || []) {
     if (!isSurface(host) || host.id === guest.id) continue;
     const hostArea = Math.max(1, Number(host.w) * Number(host.d));
-    if (guestArea >= hostArea) continue;
+    if (guestArea > hostArea * 1.2) continue;
     const ratio = overlapRatio(guest, host);
-    if (ratio + 1e-6 >= OVERLAP && ratio > bestRatio) {
+    const need = guestArea > hostArea * 0.85 ? 0.45 : OVERLAP;
+    if (ratio + 1e-6 >= need && ratio > bestRatio) {
       best = host;
       bestRatio = ratio;
     }
   }
   return best;
+}
+
+export function attachCounter(plan, entry) {
+  if (!entry || entry.openingId) return false;
+  entry.place = "floor";
+  const guestArea = Math.max(1, Number(entry.w) * Number(entry.d));
+  let best = null;
+  let bestRatio = 0;
+  for (const host of plan.items || []) {
+    if (!isSurface(host) || host.id === entry.id) continue;
+    const hostArea = Math.max(1, Number(host.w) * Number(host.d));
+    const ratio = overlapRatio(entry, host);
+    if (guestArea > hostArea * 1.35 && ratio < 0.55) continue;
+    if (ratio > bestRatio) {
+      best = host;
+      bestRatio = ratio;
+    }
+  }
+  if (best && bestRatio >= 0.12) {
+    entry.hostId = best.id;
+    entry.z = Number(best.h) || 0;
+    return true;
+  }
+  entry.hostId = null;
+  entry.z = 0;
+  return false;
 }
 
 export function seatItems(plan, ids) {

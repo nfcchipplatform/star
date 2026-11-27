@@ -10,7 +10,7 @@ import {
   rectanglePoints,
   roomArea,
   syncBounds,
-} from "./geometry.js?v=20261022d";
+} from "./geometry.js?v=20261127a";
 import {
   attachLeaf,
   clampOpenings,
@@ -24,11 +24,13 @@ import {
   nearestOpeningOnWall,
   nearestWall,
   openingCenter,
+  partitionCuts,
+  partitionEdge,
   syncLeaves,
-} from "./openings.js?v=20261022f";
-import { addBreaker, addOutlet, addPanel, drawPower, hitPower, placeAnchor, symbolById } from "./power.js?v=20261113a";
+} from "./openings.js?v=20261127b";
+import { addBreaker, addOutlet, addPanel, drawPower, hitPower, placeAnchor, placeOutlet, symbolById } from "./power.js?v=20261127b";
 import { snapValue, uid } from "./store.js?v=20261113a";
-import { seatItems, shiftGuests } from "./surface.js?v=20261028d";
+import { seatItems, shiftGuests } from "./surface.js?v=20261127b";
 
 const images = new Map();
 let notifyUnderlay = () => {};
@@ -116,6 +118,7 @@ export function createView2d(canvas, store, ui) {
     else drawEnv(ctx, plan, ui, screen, cam.scale, rect);
     if (measure?.a && measure?.b) drawMeasure(measure.a, measure.b);
     if (drag?.kind === "new-room") drawDraft(drag.start, drag.current);
+    if (drag?.kind === "new-wall") drawWallDraft(drag.start, drag.current);
     if (drag?.kind === "marquee") drawDraft(drag.start, drag.current);
     drawUnderlaySelection(plan.underlay);
     drawDimGuides(plan);
@@ -175,6 +178,10 @@ export function createView2d(canvas, store, ui) {
   }
 
   function drawRoom(room, plan) {
+    if (room.partition) {
+      drawPartition(room, plan);
+      return;
+    }
     const outline = outlinePoints(room, 36);
     if (!outline.length) return;
     ctx.fillStyle = room.floorColor || room.color;
@@ -212,7 +219,7 @@ export function createView2d(canvas, store, ui) {
     ctx.textAlign = "center";
     if (ui.tab === "layout") {
       ctx.fillText(room.name, label.x, label.y - 8);
-      ctx.fillText(`${(roomArea(room) / 1e6).toFixed(2)} ㎡`, label.x, label.y + 10);
+      ctx.fillText(`内法 ${(roomArea(room, plan.settings.wall) / 1e6).toFixed(2)} ㎡`, label.x, label.y + 10);
     }
     if (envVisible(ui)) {
       const tint = gradeFill(room);
@@ -230,6 +237,37 @@ export function createView2d(canvas, store, ui) {
       ctx.restore();
       drawVertexHandles(room);
     }
+  }
+
+  function drawPartition(room, plan) {
+    const edge = partitionEdge(room);
+    const thick = Math.max(40, edgeGeometry(room, edge.index + 1).length || Number(plan.settings.wall) || 150);
+    const normal = edge.inwardAt(0);
+    const cuts = partitionCuts(plan, room, true);
+    ctx.fillStyle = room.wallColor || "#8e98a3";
+    for (const [from, to] of subtractSpans(0, edge.length, cuts)) {
+      const a = edge.pointAt(from);
+      const b = edge.pointAt(to);
+      fillWorld([
+        a,
+        b,
+        { x: b.x + normal.x * thick, y: b.y + normal.y * thick },
+        { x: a.x + normal.x * thick, y: a.y + normal.y * thick },
+      ]);
+    }
+    if (selected("room", room.id)) {
+      ctx.save();
+      ctx.strokeStyle = "#0060b0";
+      ctx.lineWidth = 2;
+      traceOutline(outlinePoints(room, 8));
+      ctx.stroke();
+      ctx.restore();
+    }
+    const label = screen(centroid(room).x, centroid(room).y);
+    ctx.fillStyle = "#243040";
+    ctx.font = "12px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(room.name || "壁", label.x, label.y);
   }
 
   function traceOutline(outline) {
@@ -652,7 +690,7 @@ export function createView2d(canvas, store, ui) {
 
   function drawDimGuides(plan) {
     if (!showDimGuides()) return;
-    const rooms = plan.rooms || [];
+    const rooms = (plan.rooms || []).filter((room) => !room.partition);
     if (!rooms.length) return;
     const xs = uniqueAxis(rooms.flatMap((room) => (room.points || []).map((point) => point.x)));
     const ys = uniqueAxis(rooms.flatMap((room) => (room.points || []).map((point) => point.y)));
@@ -796,9 +834,21 @@ export function createView2d(canvas, store, ui) {
   }
 
   function hitRoom(wx, wy) {
-    const rooms = store.get().rooms;
+    const plan = store.get();
+    const rooms = plan.rooms || [];
+    if (ui.tab !== "env") {
+      const reach = Math.max(Number(plan.settings.wall) || 150, 80) + 40;
+      for (let i = rooms.length - 1; i >= 0; i -= 1) {
+        const room = rooms[i];
+        if (!room.partition) continue;
+        if (pointInRoom(room, wx, wy)) return room;
+        const edge = nearestEdge(room, wx, wy);
+        if (edge && edge.dist <= reach) return room;
+      }
+    }
     for (let i = rooms.length - 1; i >= 0; i -= 1) {
       const room = rooms[i];
+      if (room.partition) continue;
       if (pointInRoom(room, wx, wy)) return room;
     }
     return null;
@@ -891,7 +941,8 @@ export function createView2d(canvas, store, ui) {
 
   function handlePowerPointer(wpt) {
     if (ui.tool === "power") {
-      const anchor = placeAnchor(store.get(), wpt.x, wpt.y);
+      const plan = store.get();
+      const anchor = ui.powerSymbol === "panel" ? placeAnchor(plan, wpt.x, wpt.y) : placeOutlet(plan, wpt.x, wpt.y);
       let selected = null;
       store.update((plan) => {
         if (ui.powerSymbol === "panel") {
@@ -978,6 +1029,8 @@ export function createView2d(canvas, store, ui) {
     tip.hidden = true;
     pointer.sx = event.clientX - rect.left;
     pointer.sy = event.clientY - rect.top;
+    pointer.downSx = pointer.sx;
+    pointer.downSy = pointer.sy;
     const wpt = world(pointer.sx, pointer.sy);
     if (event.button === 1 || event.button === 2) {
       drag = { kind: "pan", cx: cam.x, cy: cam.y, sx: pointer.sx, sy: pointer.sy };
@@ -988,6 +1041,10 @@ export function createView2d(canvas, store, ui) {
     }
     if (ui.tab === "env") {
       if (handleEnvPointer(wpt)) return;
+    }
+    if (ui.tool === "wall") {
+      drag = { kind: "new-wall", start: snapPoint(wpt), current: snapPoint(wpt) };
+      return;
     }
     if (ui.tool === "room") {
       const placed = placedRoomId && hitRoom(wpt.x, wpt.y);
@@ -1047,6 +1104,15 @@ export function createView2d(canvas, store, ui) {
     if (ui.tool === "item" && ui.catalogId) {
       placeItem(wpt);
       return;
+    }
+    if ((ui.tab === "layout" || ui.tab === "items") && ui.tool === "select") {
+      const powerHit = hitPower(store.get(), wpt.x, wpt.y);
+      if (powerHit?.kind === "outlet") {
+        ui.select({ kind: "outlet", ids: [powerHit.id] });
+        drag = { kind: "move-power", id: powerHit.id, powerKind: "outlet", origin: wpt, start: { x: powerHit.x, y: powerHit.y }, pending: true };
+        draw();
+        return;
+      }
     }
     const opening = hitDoorLeaf(wpt.x, wpt.y) || hitOpening(store.get(), wpt.x, wpt.y);
     if (opening) {
@@ -1143,8 +1209,9 @@ export function createView2d(canvas, store, ui) {
       draw();
       return;
     }
-    if (drag.kind === "new-room" || drag.kind === "marquee" || drag.kind === "new-flow") {
-      drag.current = drag.kind === "new-room" ? snapPoint(wpt) : wpt;
+    if (drag.pending && Math.hypot(pointer.sx - pointer.downSx, pointer.sy - pointer.downSy) < 4) return;
+    if (drag.kind === "new-room" || drag.kind === "new-wall" || drag.kind === "marquee" || drag.kind === "new-flow") {
+      drag.current = drag.kind === "new-room" || drag.kind === "new-wall" ? snapPoint(wpt) : wpt;
       draw();
       return;
     }
@@ -1221,6 +1288,7 @@ export function createView2d(canvas, store, ui) {
       ui.setEnvLegendPos(ui.envLegendPos);
     }
     if (drag?.kind === "new-room") finishRoom(drag.start, drag.current);
+    if (drag?.kind === "new-wall") finishWall(drag.start, drag.current);
     if (drag?.kind === "new-flow") {
       const draft = drag;
       drag = null;
@@ -1326,7 +1394,7 @@ export function createView2d(canvas, store, ui) {
       if (state.kind === "move-power") {
         const x = snapValue(state.start.x + (wpt.x - state.origin.x), snapSteps(), enabled);
         const y = snapValue(state.start.y + (wpt.y - state.origin.y), snapSteps(), enabled);
-        const anchor = placeAnchor(plan, x, y);
+        const anchor = state.powerKind === "panel" ? placeAnchor(plan, x, y) : placeOutlet(plan, x, y);
         const row = state.powerKind === "panel"
           ? plan.panels.find((entry) => entry.id === state.id)
           : plan.outlets.find((entry) => entry.id === state.id);
@@ -1435,6 +1503,55 @@ export function createView2d(canvas, store, ui) {
     ui.select({ kind: "room", ids: [id] });
   }
 
+  function finishWall(start, current) {
+    const len = Math.hypot(current.x - start.x, current.y - start.y);
+    if (len < 200) return;
+    const thick = Math.max(40, Number(store.get().settings.wall) || 150);
+    const dx = (current.x - start.x) / len;
+    const dy = (current.y - start.y) / len;
+    const lx = -dy * thick / 2;
+    const ly = dx * thick / 2;
+    const id = uid();
+    store.update((plan) => {
+      const room = {
+        id,
+        name: "壁",
+        partition: true,
+        color: "#8e98a3",
+        floorFinish: "壁",
+        floorColor: "#8e98a3",
+        wallFinish: "壁",
+        wallColor: "#8e98a3",
+        dropCeiling: 0,
+        raisedFloor: 0,
+        points: [
+          { x: start.x - lx, y: start.y - ly },
+          { x: current.x - lx, y: current.y - ly },
+          { x: current.x + lx, y: current.y + ly },
+          { x: start.x + lx, y: start.y + ly },
+        ],
+        edges: [null, null, null, null],
+      };
+      syncBounds(room);
+      plan.rooms.push(room);
+    });
+    ui.select({ kind: "room", ids: [id] });
+  }
+
+  function drawWallDraft(start, current) {
+    const a = screen(start.x, start.y);
+    const b = screen(current.x, current.y);
+    ctx.save();
+    ctx.strokeStyle = "#8e98a3";
+    ctx.lineWidth = Math.max(4, (Number(store.get().settings.wall) || 150) * cam.scale);
+    ctx.lineCap = "butt";
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function placeOpening(point) {
     const plan = store.get();
     const wall = nearestWall(plan.rooms, point.x, point.y);
@@ -1454,6 +1571,16 @@ export function createView2d(canvas, store, ui) {
     if (!cat) return;
     if (cat.leaf) {
       placeLeaf(point, cat);
+      return;
+    }
+    if (cat.id === "outlet") {
+      const anchor = placeOutlet(plan, point.x, point.y);
+      let created = null;
+      store.update((draft) => {
+        created = addOutlet(draft, symbolById("flush-1p100-15"), anchor, null);
+      });
+      if (created) ui.select({ kind: "outlet", ids: [created.id] });
+      ui.setTool("select");
       return;
     }
     const enabled = plan.settings.snap;

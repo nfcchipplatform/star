@@ -133,15 +133,102 @@ export function outlinePoints(room, step) {
   return points;
 }
 
-export function roomArea(room) {
-  const outline = outlinePoints(room, 30);
+export function roomArea(room, wall = 0) {
+  const thickness = Math.max(0, Number(wall) || 0);
+  const outline = thickness > 0 ? innerOutline(room, thickness) : outlinePoints(room, 30);
+  const area = polygonArea(outline);
+  if (thickness > 0 && area < 1) return polygonArea(outlinePoints(room, 30));
+  return area;
+}
+
+export function innerSize(room, wall = 0) {
+  const box = pointBounds(innerOutline(room, wall));
+  return {
+    w: Math.max(0, box.maxX - box.minX),
+    h: Math.max(0, box.maxY - box.minY),
+  };
+}
+
+export function scaleRoomInner(room, innerW, innerH, wall = 0) {
+  ensureRoom(room);
+  const outer = pointBounds(room.points);
+  const inner = pointBounds(innerOutline(room, wall));
+  const outerW = Math.max(1, outer.maxX - outer.minX);
+  const outerH = Math.max(1, outer.maxY - outer.minY);
+  const innerWw = Math.max(1, inner.maxX - inner.minX);
+  const innerHh = Math.max(1, inner.maxY - inner.minY);
+  const padX = Math.max(0, outerW - innerWw);
+  const padY = Math.max(0, outerH - innerHh);
+  scaleRoom(
+    room,
+    Math.max(200, Number(innerW) || innerWw) + padX,
+    Math.max(200, Number(innerH) || innerHh) + padY,
+  );
+}
+
+export function innerOutline(room, thickness) {
+  ensureRoom(room);
+  const t = Math.max(0, Number(thickness) || 0);
+  if (t <= 0 || !room.points.length) return outlinePoints(room, 30);
+  const points = [];
+  for (let index = 0; index < room.points.length; index += 1) {
+    const edge = edgeGeometry(room, index);
+    const steps = edge.arc ? Math.max(8, Math.ceil(edge.length / 30)) : 1;
+    for (let i = 0; i < steps; i += 1) {
+      if (i === 0) points.push(innerCorner(room, index, t));
+      else {
+        const along = (edge.length * i) / steps;
+        const point = edge.pointAt(along);
+        const normal = edge.inwardAt(along);
+        points.push({ x: point.x + normal.x * t, y: point.y + normal.y * t });
+      }
+    }
+  }
+  return points;
+}
+
+function innerCorner(room, index, thickness) {
+  const prev = edgeGeometry(room, index - 1);
+  const next = edgeGeometry(room, index);
+  const vertex = next.a;
+  const nB = next.inwardAt(0);
+  if (prev.arc || next.arc) return { x: vertex.x + nB.x * thickness, y: vertex.y + nB.y * thickness };
+  const nA = prev.inwardAt(prev.length);
+  const tA = angleVector(prev.tangentAt(prev.length));
+  const tB = angleVector(next.tangentAt(0));
+  const originA = { x: vertex.x + nA.x * thickness, y: vertex.y + nA.y * thickness };
+  const originB = { x: vertex.x + nB.x * thickness, y: vertex.y + nB.y * thickness };
+  const hit = lineIntersect(originA, tA, originB, tB);
+  if (!hit) return originA;
+  const offset = { x: hit.x - vertex.x, y: hit.y - vertex.y };
+  const inward = dot(offset, nA) > thickness * 0.2 && dot(offset, nB) > thickness * 0.2;
+  if (!inward || Math.hypot(offset.x, offset.y) > thickness * 6) return originA;
+  return hit;
+}
+
+function polygonArea(points) {
   let sum = 0;
-  for (let i = 0; i < outline.length; i += 1) {
-    const a = outline[i];
-    const b = outline[(i + 1) % outline.length];
+  for (let i = 0; i < points.length; i += 1) {
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
     sum += a.x * b.y - b.x * a.y;
   }
   return Math.abs(sum) / 2;
+}
+
+function angleVector(angle) {
+  return { x: Math.cos(angle), y: Math.sin(angle) };
+}
+
+function dot(a, b) {
+  return a.x * b.x + a.y * b.y;
+}
+
+function lineIntersect(point, dir, other, otherDir) {
+  const det = dir.x * otherDir.y - dir.y * otherDir.x;
+  if (Math.abs(det) < 1e-6) return null;
+  const s = ((other.x - point.x) * otherDir.y - (other.y - point.y) * otherDir.x) / det;
+  return { x: point.x + dir.x * s, y: point.y + dir.y * s };
 }
 
 export function centroid(room) {
