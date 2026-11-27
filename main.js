@@ -8,7 +8,7 @@ import { bindPower, powerEditor, powerPanel } from "./power.js?v=20261127b";
 import { createStore, uid } from "./store.js?v=20261127b";
 import { attachCounter, seatItems, shiftGuests } from "./surface.js?v=20261127b";
 import { mountSpecs } from "./specs.js?v=20261113b";
-import { createView2d } from "./view2d.js?v=20261127c";
+import { createView2d } from "./view2d.js?v=20261127d";
 
 const store = createStore();
 const ui = createController();
@@ -279,7 +279,7 @@ async function setMode(next) {
   document.querySelector("#mode-3d").classList.toggle("active", next === "3d");
   document.querySelector("#view-toggle").hidden = next !== "3d";
   if (next === "3d" && !view3d) {
-    const mod = await import("./view3d.js?v=20261127b");
+    const mod = await import("./view3d.js?v=20261127d");
     view3d = mod.createView3d(document.querySelector("#view3d"), store, ui);
     view3d.setSelection(ui.selection);
   }

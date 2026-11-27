@@ -95,19 +95,23 @@ export function createView2d(canvas, store, ui) {
     drawGrid(rect);
     const plan = store.get();
     drawUnderlay(plan.underlay);
-    for (const room of plan.rooms) drawRoom(room, plan);
+    for (const room of plan.rooms) if (!room.partition) drawRoom(room, plan);
+    for (const room of plan.rooms) if (room.partition) drawRoom(room, plan);
     drawOpeningMarks(plan);
     for (const entry of plan.items) {
       if (entry.openingId) drawLeaf(entry, plan);
     }
-    if (showPlacedItems()) {
-      const loose = [];
-      const atop = [];
-      for (const entry of plan.items) {
-        if (entry.openingId) continue;
+    const loose = [];
+    const atop = [];
+    for (const entry of plan.items) {
+      if (entry.openingId) continue;
+      if (isPlanWall(entry, plan)) drawItem(entry, plan);
+      else if (showPlacedItems()) {
         if (entry.hostId) atop.push(entry);
         else loose.push(entry);
       }
+    }
+    if (showPlacedItems()) {
       for (const entry of loose) drawItem(entry, plan);
       for (const entry of atop) drawItem(entry, plan);
       const spinning = spinTarget();
@@ -821,12 +825,26 @@ export function createView2d(canvas, store, ui) {
     return best?.opening || null;
   }
 
+  function isPlanWall(entry, plan) {
+    if (!entry || entry.openingId) return false;
+    if (entry.catalogId === "pillar" || entry.catalogId === "beam") return true;
+    if (entry.name === "壁") return true;
+    if (entry.place === "wall" || entry.place === "ceiling") return false;
+    const w = Number(entry.w) || 0;
+    const d = Number(entry.d) || 0;
+    const short = Math.min(w, d);
+    const long = Math.max(w, d);
+    const wall = Math.max(40, Number(plan?.settings?.wall) || 150);
+    return short > 0 && short <= wall * 1.75 && long >= Math.max(wall * 4, 600);
+  }
+
   function hitItem(wx, wy) {
     const plan = store.get();
     const items = [...plan.items].sort((a, b) => Number(!!a.hostId) - Number(!!b.hostId));
     for (let i = items.length - 1; i >= 0; i -= 1) {
       const entry = items[i];
       if (entry.openingId) continue;
+      if (!showPlacedItems() && !isPlanWall(entry, plan)) continue;
       if (isLightItem(entry) && !showPlanLights()) continue;
       if (pointInRotatedRect(wx, wy, entry)) return entry;
     }
@@ -1126,7 +1144,7 @@ export function createView2d(canvas, store, ui) {
       draw();
       return;
     }
-    const item = showPlacedItems() ? hitItem(wpt.x, wpt.y) : null;
+    const item = hitItem(wpt.x, wpt.y);
     if (item) {
       const ids = event.shiftKey ? toggleIds("item", item.id, false) : memberIds(item);
       ui.select({ kind: "item", ids });
@@ -1182,7 +1200,7 @@ export function createView2d(canvas, store, ui) {
         : null;
       const spinHit = legendHit ? null : (showPlacedItems() ? hitSpin(wpt.x, wpt.y) : null);
       canvas.style.cursor = legendHit || spinHit ? "grab" : "";
-      const hit = legendHit || spinHit ? null : (showPlacedItems() ? hitItem(wpt.x, wpt.y) : null);
+      const hit = legendHit || spinHit ? null : hitItem(wpt.x, wpt.y);
       const next = hit?.id || null;
       if (next !== hoverId) {
         hoverId = next;
@@ -1448,7 +1466,8 @@ export function createView2d(canvas, store, ui) {
     const y0 = Math.min(state.start.y, state.current.y);
     const x1 = Math.max(state.start.x, state.current.x);
     const y1 = Math.max(state.start.y, state.current.y);
-    const hits = store.get().items.filter((entry) => (showPlacedItems() || entry.openingId) && !(isLightItem(entry) && !showPlanLights()) && entry.x >= x0 && entry.x <= x1 && entry.y >= y0 && entry.y <= y1);
+    const plan = store.get();
+    const hits = plan.items.filter((entry) => (showPlacedItems() || entry.openingId || isPlanWall(entry, plan)) && !(isLightItem(entry) && !showPlanLights()) && entry.x >= x0 && entry.x <= x1 && entry.y >= y0 && entry.y <= y1);
     const ids = [...new Set([...state.base, ...hits.flatMap((entry) => memberIds(entry))])];
     ui.select(ids.length ? { kind: "item", ids } : null);
     draw();

@@ -379,11 +379,12 @@ function resize() {
       plane.position.set(plan.underlay.x + plan.underlay.w / 2, 1, plan.underlay.y + plan.underlay.h / 2);
       root.add(plane);
     }
-    for (const room of plan.rooms) addRoom(room, plan, ceiling);
+    for (const room of plan.rooms) if (!room.partition) addRoom(room, plan, ceiling);
+    for (const room of plan.rooms) if (room.partition) addRoom(room, plan, ceiling);
     addEnvArrows(plan);
     const fixtureLights = [];
     for (const entry of plan.items) {
-      if (ui.tab === "layout" && ui.showPlaced === false && !entry.openingId) continue;
+      if (ui.tab === "layout" && ui.showPlaced === false && !entry.openingId && !isPlanWall(entry, plan)) continue;
       addItem(entry, plan, ceiling, level, fixtureLights);
     }
     attachFixtureLights(fixtureLights, level);
@@ -422,6 +423,19 @@ function resize() {
       addArrow(flow.x1, flow.y1, flow.x2, flow.y2, spec.color, spec.dash);
     }
     for (const mark of pressureMarks(plan)) addArrow(mark.x1, mark.y1, mark.x2, mark.y2, "#243040", false);
+  }
+
+  function isPlanWall(entry, plan) {
+    if (!entry || entry.openingId) return false;
+    if (entry.catalogId === "pillar" || entry.catalogId === "beam") return true;
+    if (entry.name === "壁") return true;
+    if (entry.place === "wall" || entry.place === "ceiling") return false;
+    const w = Number(entry.w) || 0;
+    const d = Number(entry.d) || 0;
+    const short = Math.min(w, d);
+    const long = Math.max(w, d);
+    const wall = Math.max(40, Number(plan?.settings?.wall) || 150);
+    return short > 0 && short <= wall * 1.75 && long >= Math.max(wall * 4, 600);
   }
 
   function addRoom(room, plan, ceiling) {
@@ -1368,7 +1382,7 @@ frame.last = now;
       mapCtx.stroke();
     }
     const showItems = ui.tab !== "layout" || ui.showPlaced !== false;
-    for (const entry of showItems ? plan.items || [] : []) {
+    for (const entry of (plan.items || []).filter((row) => showItems || row.openingId || isPlanWall(row, plan))) {
       const itemW = Number(entry.w) || 0;
       const itemD = Number(entry.d) || 0;
       if (itemW < 40 || itemD < 40) continue;
