@@ -29,7 +29,7 @@ export function createView3d(canvas, store, ui) {
   const mapCtx = map?.getContext("2d");
   renderer.setClearColor(0xe4eeea);
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(50, 1, 10, 200000);
+  const camera = new THREE.PerspectiveCamera(50, 1, 50, 100000);
   camera.position.set(8000, 6000, 8000);
   const controls = new OrbitControls(camera, canvas);
   controls.target.set(4000, 0, 3000);
@@ -37,6 +37,8 @@ export function createView3d(canvas, store, ui) {
   controls.minDistance = 400;
   controls.maxDistance = 80000;
   controls.zoomSpeed = 0.8;
+  const viewCenter = new THREE.Vector3(4000, 1400, 3000);
+  let viewRadius = 20000;
   const sun = new THREE.DirectionalLight(0xffffff, 1.1);
   sun.position.set(4000, 8000, 2000);
   scene.add(sun);
@@ -344,11 +346,13 @@ function resize() {
   let composerSize = "";
 
   function paint() {
+    updateClip();
     if (!hq) {
       renderer.render(scene, camera);
       return;
     }
     ensureComposer();
+    syncDepthEffects();
     const rect = canvas.getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const width = Math.max(1, Math.round(rect.width));
@@ -367,6 +371,7 @@ function resize() {
     doorLeaves.length = 0;
     while (root.children.length) root.remove(root.children[0]);
     const plan = store.get();
+    measureView(plan);
     const level = applyLook(plan);
     const ceiling = plan.settings.ceiling;
     ensureUnderlay(plan);
@@ -1472,6 +1477,7 @@ frame.last = now;
 
   function fit() {
     const plan = store.get();
+    measureView(plan);
     const boxes = plan.rooms.length ? plan.rooms : [{ x: 0, y: 0, w: 6000, h: 4000 }];
     let minX = Infinity;
     let minY = Infinity;
@@ -1501,6 +1507,77 @@ frame.last = now;
     controls.target.set(cx, 0, cz);
     camera.position.set(cx + span * 0.85, span * 0.95, cz + span * 0.85);
     controls.update();
+    updateClip();
+  }
+
+  function measureView(plan) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const cover = (x, y) => {
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    };
+    for (const room of plan?.rooms || []) {
+      if (room.points?.length) room.points.forEach((point) => cover(point.x, point.y));
+      else {
+        cover(room.x, room.y);
+        cover((room.x || 0) + (room.w || 0), (room.y || 0) + (room.h || 0));
+      }
+    }
+    const underlay = plan?.underlay;
+    if (underlay?.w && underlay?.h) {
+      cover(underlay.x, underlay.y);
+      cover(underlay.x + underlay.w, underlay.y + underlay.h);
+    }
+    if (!Number.isFinite(minX)) {
+      minX = 0;
+      minY = 0;
+      maxX = 8000;
+      maxY = 6000;
+    }
+    const ceiling = Math.max(1000, Number(plan?.settings?.ceiling) || 2700);
+    const cx = (minX + maxX) / 2;
+    const cz = (minY + maxY) / 2;
+    viewCenter.set(cx, ceiling / 2, cz);
+    viewRadius = Math.max(3000, Math.hypot((maxX - minX) / 2, (maxY - minY) / 2, ceiling / 2));
+    const fitDistance = viewRadius / Math.max(0.2, Math.sin(THREE.MathUtils.degToRad(camera.fov * 0.5)));
+    controls.maxDistance = Math.max(20000, fitDistance * 1.8);
+  }
+
+  function updateClip() {
+    const dist = Math.max(1, camera.position.distanceTo(viewCenter));
+    const focus = Math.max(1, camera.position.distanceTo(controls.target));
+    let near;
+    if (mode === "walk") near = 40;
+    else if (dist > viewRadius * 1.05) near = Math.max(50, (dist - viewRadius) * 0.75);
+    else near = clamp(focus * 0.04, 40, 800);
+    let far = Math.max((dist + viewRadius) * 1.15, near + 2000);
+    const maxRatio = 3000;
+    if (far / near > maxRatio) {
+      const cap = mode === "walk" ? 80 : Math.max(50, focus * 0.2);
+      near = Math.min(far / maxRatio, cap);
+      far = Math.max(far, near + 2000);
+    }
+    camera.near = near;
+    camera.far = far;
+    camera.updateProjectionMatrix();
+  }
+
+  function syncDepthEffects() {
+    if (!composer) return;
+    for (const pass of composer.passes) {
+      for (const material of [pass.ssaoMaterial, pass.depthRenderMaterial]) {
+        if (!material?.uniforms?.cameraNear) continue;
+        material.uniforms.cameraNear.value = camera.near;
+        material.uniforms.cameraFar.value = camera.far;
+        material.uniforms.cameraProjectionMatrix?.value.copy(camera.projectionMatrix);
+        material.uniforms.cameraInverseProjectionMatrix?.value.copy(camera.projectionMatrixInverse);
+      }
+    }
   }
 
   function capture() {
@@ -1512,15 +1589,17 @@ frame.last = now;
     const next = Number(factor) || 1;
     if (mode === "walk") {
       camera.fov = clamp(camera.fov / next, 18, 80);
-      camera.updateProjectionMatrix();
+      measureView(store.get());
+      updateClip();
       return;
     }
     const offset = camera.position.clone().sub(controls.target);
     const length = offset.length();
     if (length < 1) return;
-    offset.setLength(clamp(length / next, 400, 80000));
+    offset.setLength(clamp(length / next, controls.minDistance, controls.maxDistance));
     camera.position.copy(controls.target).add(offset);
     controls.update();
+    updateClip();
   }
 
   canvas.addEventListener("wheel", (event) => {
@@ -1712,6 +1791,7 @@ frame.last = now;
       controls.enabled = true;
       controls.maxPolarAngle = Math.PI * 0.49;
       controls.update();
+      updateClip();
       syncSpinRoom();
     }
   }
