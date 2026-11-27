@@ -8,7 +8,7 @@ import { bindPower, powerEditor, powerPanel } from "./power.js?v=20261127b";
 import { createStore, uid } from "./store.js?v=20261127b";
 import { attachCounter, seatItems, shiftGuests } from "./surface.js?v=20261127b";
 import { mountSpecs } from "./specs.js?v=20261113b";
-import { createView2d } from "./view2d.js?v=20261127b";
+import { createView2d } from "./view2d.js?v=20261127c";
 
 const store = createStore();
 const ui = createController();

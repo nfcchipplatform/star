@@ -28,7 +28,7 @@ import {
   partitionEdge,
   syncLeaves,
 } from "./openings.js?v=20261127b";
-import { addBreaker, addOutlet, addPanel, drawPower, hitPower, placeAnchor, placeOutlet, symbolById } from "./power.js?v=20261127b";
+import { addBreaker, addOutlet, addPanel, drawPower, hitPower, placeAnchor, placeOutlet, symbolById } from "./power.js?v=20261127c";
 import { snapValue, uid } from "./store.js?v=20261113a";
 import { seatItems, shiftGuests } from "./surface.js?v=20261127b";
 
@@ -1104,15 +1104,6 @@ export function createView2d(canvas, store, ui) {
     if (ui.tool === "item" && ui.catalogId) {
       placeItem(wpt);
       return;
-    }
-    if ((ui.tab === "layout" || ui.tab === "items") && ui.tool === "select") {
-      const powerHit = hitPower(store.get(), wpt.x, wpt.y);
-      if (powerHit?.kind === "outlet") {
-        ui.select({ kind: "outlet", ids: [powerHit.id] });
-        drag = { kind: "move-power", id: powerHit.id, powerKind: "outlet", origin: wpt, start: { x: powerHit.x, y: powerHit.y }, pending: true };
-        draw();
-        return;
-      }
     }
     const opening = hitDoorLeaf(wpt.x, wpt.y) || hitOpening(store.get(), wpt.x, wpt.y);
     if (opening) {

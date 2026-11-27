@@ -642,8 +642,7 @@ export function phaseLoad(plan) {
 
 export function drawPower(ctx, plan, ui, screen, scale) {
   const powerTab = ui.tab === "power";
-  const showOutlets = powerTab || ui.tab === "layout" || ui.tab === "items";
-  if (!showOutlets) return;
+  if (!powerTab) return;
   const focus = related(plan, ui.selection);
   const warned = new Set();
   for (const note of powerChecks(plan)) {
